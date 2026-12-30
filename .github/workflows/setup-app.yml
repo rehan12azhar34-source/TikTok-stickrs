@@ -1,0 +1,653 @@
+name: Auto Setup Project & Build APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  setup-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Clean broken folders and generate project files
+        run: |
+          git rm -rf --ignore-unmatch app
+          rm -rf app
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/java/com/yourname/aistickerclipper/{ai,watcher,search,studio,converter,whatsapp}
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "AiStickerClipper"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.yourname.aistickerclipper"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.yourname.aistickerclipper"
+                  minSdk = 29
+                  targetSdk = 32
+                  versionCode = 1
+                  versionName = "1.0.0"
+                  ndk { abiFilters += listOf("arm64-v8a") }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              androidResources { noCompress += listOf("webp", "opus") }
+          }
+          dependencies {
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.activity:activity-ktx:1.9.3")
+              implementation("androidx.work:work-runtime-ktx:2.9.1")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
+              implementation("dev.ffmpegkit-maintained:ffmpeg-kit-full:8.1.9")
+              implementation("com.google.mlkit:object-detection:17.0.2")
+              implementation("com.google.mlkit:text-recognition:16.0.1")
+              implementation("com.google.mlkit:image-labeling:17.0.9")
+              implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+              implementation("com.squareup.okhttp3:okhttp:4.12.0")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/styles.xml
+          <resources>
+              <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar" />
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+              <queries>
+                  <package android:name="com.whatsapp" />
+                  <package android:name="com.whatsapp.w4b" />
+              </queries>
+              <application
+                  android:allowBackup="true"
+                  android:label="AI Sticker Clipper"
+                  android:supportsRtl="true"
+                  android:theme="@style/AppTheme"
+                  android:usesCleartextTraffic="true">
+                  <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="subject_segment" />
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <activity android:name=".search.WebStickerGrabberActivity" android:exported="false" />
+                  <activity android:name=".studio.CustomStickerStudioActivity" android:exported="false" />
+                  <service android:name=".watcher.AiScreenWatcherService" android:exported="false" android:foregroundServiceType="mediaProjection" />
+                  <provider
+                      android:name=".whatsapp.StickerContentProvider"
+                      android:authorities="${applicationId}.stickercontentprovider"
+                      android:enabled="true"
+                      android:exported="true"
+                      android:readPermission="com.whatsapp.sticker.READ" />
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/yourname/aistickerclipper/ai/OnDeviceAiBrain.kt
+          package com.yourname.aistickerclipper.ai
+          import android.graphics.Bitmap
+          import android.graphics.Rect
+          import com.google.mlkit.vision.common.InputImage
+          import com.google.mlkit.vision.label.ImageLabeling
+          import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
+          import com.google.mlkit.vision.objects.ObjectDetection
+          import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
+          import com.google.mlkit.vision.text.TextRecognition
+          import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+          import kotlinx.coroutines.tasks.await
+          data class ScreenAiResult(val cropBox: Rect, val searchKeywords: String)
+          object OnDeviceAiBrain {
+              private val objDet by lazy { ObjectDetection.getClient(ObjectDetectorOptions.Builder().setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE).enableMultipleObjects().build()) }
+              private val ocr by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+              private val labeler by lazy { ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(0.65f).build()) }
+              suspend fun analyzeScreenFrame(bmp: Bitmap): ScreenAiResult {
+                  val img = InputImage.fromBitmap(bmp, 0)
+                  val safe = Rect((bmp.width * 0.05f).toInt(), (bmp.height * 0.15f).toInt(), (bmp.width * 0.85f).toInt(), (bmp.height * 0.78f).toInt())
+                  val objs = runCatching { objDet.process(img).await() }.getOrDefault(emptyList())
+                  val best = objs.filter { Rect.intersects(it.boundingBox, safe) }.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                  val box = best?.boundingBox ?: run { val s = (bmp.width * 0.8f).toInt(); val l = (bmp.width - s) / 2; val t = (bmp.height - s) / 2; Rect(l, t, l + s, t + s) }
+                  val l = box.left.coerceIn(0, bmp.width - 1); val t = box.top.coerceIn(0, bmp.height - 1)
+                  val w = box.width().coerceIn(1, bmp.width - l); val h = box.height().coerceIn(1, bmp.height - t)
+                  val cropImg = InputImage.fromBitmap(Bitmap.createBitmap(bmp, l, t, w, h), 0)
+                  val txt = runCatching { ocr.process(cropImg).await().text }.getOrDefault("").replace("\n", " ").trim()
+                  val lbl = runCatching { labeler.process(cropImg).await() }.getOrDefault(emptyList()).take(3).joinToString(" ") { it.text }
+                  val q = listOf(txt, lbl, "sticker gif").filter { it.isNotBlank() }.joinToString(" ")
+                  return ScreenAiResult(Rect(l, t, l + w, t + h), q)
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/yourname/aistickerclipper/converter/PackStorageHelper.kt
+          package com.yourname.aistickerclipper.converter
+          import android.content.Context
+          import android.graphics.*
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.File
+          import java.io.FileOutputStream
+          object PackStorageHelper {
+              @Synchronized
+              fun addStickerToAvailablePack(context: Context, webpSourceFile: File, opusSourceFile: File?, emojis: String = "😂", label: String = "sticker"): String {
+                  val root = File(context.filesDir, "whatsapp_packs").apply { mkdirs() }
+                  val existing = root.listFiles { f -> f.isDirectory }?.sortedBy { it.name } ?: emptyList()
+                  val packDir = existing.firstOrNull { d -> val f = File(d, "index.json"); (if (f.exists()) JSONArray(f.readText()).length() else 0) < 30 }
+                      ?: File(root, "pack_${(existing.size + 1).toString().padStart(3, '0')}").apply { mkdirs() }
+                  val indexFile = File(packDir, "index.json")
+                  val arr = if (indexFile.exists()) JSONArray(indexFile.readText()) else JSONArray()
+                  val idStr = (arr.length() + 1).toString().padStart(3, '0')
+                  val destWebp = File(packDir, "$idStr.webp")
+                  webpSourceFile.copyTo(destWebp, overwrite = true)
+                  var destOpusName = ""
+                  if (opusSourceFile != null && opusSourceFile.exists() && opusSourceFile.length() in 100..256_000) {
+                      val destOpus = File(packDir, "$idStr.opus")
+                      opusSourceFile.copyTo(destOpus, overwrite = true)
+                      destOpusName = destOpus.name
+                  }
+                  arr.put(JSONObject().apply { put("webp", destWebp.name); put("opus", destOpusName); put("emojis", emojis); put("label", label) })
+                  indexFile.writeText(arr.toString())
+                  val tray = File(packDir, "tray.png")
+                  if (!tray.exists()) {
+                      val bmp = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+                      val c = Canvas(bmp)
+                      c.drawCircle(48f, 48f, 44f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#25D366") })
+                      c.drawText("AI", 48f, 60f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 34f; textAlign = Paint.Align.CENTER })
+                      FileOutputStream(tray).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                  }
+                  return packDir.name
+              }
+              fun listAllPacks(context: Context): List<Pair<String, Int>> {
+                  val root = File(context.filesDir, "whatsapp_packs")
+                  if (!root.exists()) return emptyList()
+                  return root.listFiles { f -> f.isDirectory }?.sortedBy { it.name }?.map { d ->
+                      val idx = File(d, "index.json")
+                      d.name to (if (idx.exists()) JSONArray(idx.readText()).length() else 0)
+                  } ?: emptyList()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/yourname/aistickerclipper/whatsapp/StickerContentProvider.kt
+          package com.yourname.aistickerclipper.whatsapp
+          import android.content.*
+          import android.database.Cursor
+          import android.database.MatrixCursor
+          import android.net.Uri
+          import android.os.ParcelFileDescriptor
+          import org.json.JSONArray
+          import java.io.File
+          class StickerContentProvider : ContentProvider() {
+              private lateinit var matcher: UriMatcher
+              private lateinit var authority: String
+              override fun onCreate(): Boolean {
+                  val ctx = context ?: return false
+                  authority = "${ctx.packageName}.stickercontentprovider"
+                  matcher = UriMatcher(UriMatcher.NO_MATCH).apply {
+                      addURI(authority, "metadata", 1); addURI(authority, "metadata/*", 2)
+                      addURI(authority, "stickers/*", 3); addURI(authority, "stickers_asset/*/*", 4)
+                  }
+                  return true
+              }
+              override fun query(uri: Uri, p: Array<out String>?, s: String?, sa: Array<out String>?, so: String?): Cursor? {
+                  val ctx = context ?: return null
+                  val root = File(ctx.filesDir, "whatsapp_packs")
+                  return when (matcher.match(uri)) {
+                      1 -> packsCursor(root.listFiles()?.filter { it.isDirectory } ?: emptyList())
+                      2 -> { val d = File(root, uri.lastPathSegment ?: return null); packsCursor(if (d.exists()) listOf(d) else emptyList()) }
+                      3 -> stickersCursor(File(root, uri.lastPathSegment ?: return null))
+                      else -> null
+                  }
+              }
+              private fun packsCursor(dirs: List<File>): Cursor {
+                  val c = MatrixCursor(arrayOf("sticker_pack_identifier", "sticker_pack_name", "sticker_pack_publisher", "sticker_pack_icon", "android_play_store_link", "ios_app_download_link", "sticker_pack_publisher_email", "sticker_pack_publisher_website", "sticker_pack_privacy_policy_website", "sticker_pack_license_agreement_website", "image_data_version", "whatsapp_will_not_avoid_cache", "animated_sticker_pack"))
+                  for (d in dirs) c.addRow(arrayOf<Any?>(d.name, "AI Pack ${d.name}", "AI Sticker Clipper", "tray.png", "", "", "", "", "", "", "1", 0, 1))
+                  return c
+              }
+              private fun stickersCursor(dir: File): Cursor {
+                  val c = MatrixCursor(arrayOf("sticker_file_name", "sticker_emoji", "sticker_accessibility_text", "sticker_sound_file_name"))
+                  val f = File(dir, "index.json"); if (!f.exists()) return c
+                  val arr = JSONArray(f.readText())
+                  for (i in 0 until arr.length()) { val o = arr.getJSONObject(i); c.addRow(arrayOf<Any?>(o.getString("webp"), o.optString("emojis", "😂"), o.optString("label", "sticker"), o.optString("opus", ""))) }
+                  return c
+              }
+              override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+                  val ctx = context ?: return null; if (matcher.match(uri) != 4) return null
+                  val seg = uri.pathSegments; if (seg.size < 3) return null
+                  val f = File(File(File(ctx.filesDir, "whatsapp_packs"), seg[1]), seg[2])
+                  return if (f.exists()) ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY) else null
+              }
+              override fun getType(uri: Uri) = when (matcher.match(uri)) {
+                  1, 2 -> "vnd.android.cursor.dir/vnd.$authority.metadata"
+                  3 -> "vnd.android.cursor.dir/vnd.$authority.stickers"
+                  4 -> if (uri.lastPathSegment?.endsWith(".opus") == true) "audio/ogg" else "image/webp"
+                  else -> null
+              }
+              override fun insert(u: Uri, v: ContentValues?) = null
+              override fun delete(u: Uri, s: String?, sa: Array<out String>?) = 0
+              override fun update(u: Uri, v: ContentValues?, s: String?, sa: Array<out String>?) = 0
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/yourname/aistickerclipper/converter/BulkStickerWorker.kt
+          package com.yourname.aistickerclipper.converter
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.content.Context
+          import androidx.core.app.NotificationCompat
+          import androidx.work.*
+          import com.arthenica.ffmpegkit.FFmpegKit
+          import com.arthenica.ffmpegkit.ReturnCode
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.withContext
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import java.io.File
+          import java.io.FileOutputStream
+          class BulkStickerWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+              companion object {
+                  fun enqueueUrls(context: Context, urls: List<String>) {
+                      val f = File(context.cacheDir, "bulk_urls_${System.currentTimeMillis()}.txt")
+                      f.writeText(urls.distinct().joinToString("\n"))
+                      val req = OneTimeWorkRequestBuilder<BulkStickerWorker>().setInputData(workDataOf("urls_file" to f.absolutePath)).setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+                      WorkManager.getInstance(context).enqueue(req)
+                  }
+              }
+              private val client = OkHttpClient()
+              override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+                  val f = File(inputData.getString("urls_file") ?: return@withContext Result.failure())
+                  if (!f.exists()) return@withContext Result.failure()
+                  val urls = f.readLines().filter { it.startsWith("http") }
+                  val tmp = File(applicationContext.cacheDir, "bulk_tmp").apply { mkdirs() }
+                  setForeground(notif(0, urls.size))
+                  urls.forEachIndexed { idx, url ->
+                      if (isStopped) return@withContext Result.retry()
+                      val raw = runCatching {
+                          client.newCall(Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").build()).execute().use { r ->
+                              if (!r.isSuccessful) return@use null
+                              val ext = when { url.contains(".mp4", true) -> "mp4"; url.contains(".gif", true) -> "gif"; url.contains(".webp", true) -> "webp"; else -> "png" }
+                              val out = File(tmp, "raw_$idx.$ext")
+                              r.body?.byteStream()?.use { i -> FileOutputStream(out).use { o -> i.copyTo(o) } }
+                              out
+                          }
+                      }.getOrNull()
+                      if (raw != null) {
+                          val webp = File(tmp, "c_$idx.webp"); val opus = File(tmp, "c_$idx.opus")
+                          var ok = false
+                          for ((q, fps, sec) in listOf(Triple(60, 15, 10), Triple(35, 12, 8), Triple(20, 10, 5))) {
+                              webp.delete()
+                              val s = FFmpegKit.execute("-y -i \"${raw.absolutePath}\" -t $sec -vf \"scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,fps=$fps\" -vcodec libwebp -lossless 0 -compression_level 6 -q:v $q -loop 0 -an \"${webp.absolutePath}\"")
+                              if (ReturnCode.isSuccess(s.returnCode) && webp.exists() && webp.length() in 100..500_000) { ok = true; break }
+                          }
+                          if (ok) {
+                              opus.delete()
+                              val os = FFmpegKit.execute("-y -i \"${raw.absolutePath}\" -t 10 -vn -ac 1 -af \"loudnorm,aresample=48000:async=1:first_pts=0\" -c:a libopus -b:a 32k -map_metadata -1 \"${opus.absolutePath}\"")
+                              val hasAud = ReturnCode.isSuccess(os.returnCode) && opus.exists() && opus.length() in 100..256_000
+                              PackStorageHelper.addStickerToAvailablePack(applicationContext, webp, if (hasAud) opus else null)
+                          }
+                          raw.delete(); webp.delete(); opus.delete()
+                      }
+                      if (idx % 5 == 0 || idx == urls.lastIndex) setForeground(notif(idx + 1, urls.size))
+                  }
+                  f.delete(); Result.success()
+              }
+              private fun notif(done: Int, total: Int): ForegroundInfo {
+                  val mgr = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                  mgr.createNotificationChannel(NotificationChannel("bulk_ch", "Bulk Stickers", NotificationManager.IMPORTANCE_LOW))
+                  val n = NotificationCompat.Builder(applicationContext, "bulk_ch").setContentTitle("Packing Stickers").setContentText("$done / $total").setSmallIcon(android.R.drawable.stat_sys_download).setProgress(total, done, total == 0).setOngoing(true).build()
+                  return ForegroundInfo(202, n)
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/yourname/aistickerclipper/search/WebStickerGrabberActivity.kt
+          package com.yourname.aistickerclipper.search
+          import android.annotation.SuppressLint
+          import android.net.Uri
+          import android.os.Bundle
+          import android.webkit.*
+          import android.widget.*
+          import androidx.appcompat.app.AppCompatActivity
+          import com.yourname.aistickerclipper.converter.BulkStickerWorker
+          import org.json.JSONArray
+          import org.json.JSONTokener
+          class WebStickerGrabberActivity : AppCompatActivity() {
+              private lateinit var webView: WebView
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val q0 = intent.getStringExtra("QUERY") ?: "funny reaction sticker gif"
+                  val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  val box = EditText(this).apply { setText(q0); layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
+                  val go = Button(this).apply { text = "Search" }
+                  val grab = Button(this).apply { text = "Grab All" }
+                  bar.addView(box); bar.addView(go); bar.addView(grab)
+                  webView = WebView(this).apply { settings.javaScriptEnabled = true; settings.domStorageEnabled = true; webViewClient = WebViewClient(); layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f) }
+                  root.addView(bar); root.addView(webView); setContentView(root)
+                  fun load(s: String) { val t = s.trim(); webView.loadUrl(if (t.startsWith("http")) t else "https://tenor.com/search/${Uri.encode(t)}-stickers") }
+                  go.setOnClickListener { load(box.text.toString()) }
+                  grab.setOnClickListener {
+                      val js = "(function(){var u=new Set();document.querySelectorAll('img,source,video').forEach(function(e){var s=e.currentSrc||e.src||e.getAttribute('data-src');if(s&&s.startsWith('http')&&(s.match(/\\.(webp|gif|png|jpg|jpeg|mp4)(\\?|\$)/i)||s.includes('tenor')||s.includes('giphy')))u.add(s);});return JSON.stringify(Array.from(u));})();"
+                      webView.evaluateJavascript(js) { raw ->
+                          runCatching {
+                              val arr = JSONArray(JSONTokener(raw).nextValue().toString())
+                              val urls = (0 until arr.length()).map { arr.getString(it) }
+                              if (urls.isNotEmpty()) { BulkStickerWorker.enqueueUrls(this, urls); Toast.makeText(this, "Queued ${urls.size} stickers!", Toast.LENGTH_LONG).show() }
+                              else Toast.makeText(this, "Scroll down first so stickers load.", Toast.LENGTH_SHORT).show()
+                          }
+                      }
+                  }
+                  load(q0)
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/yourname/aistickerclipper/studio/CustomStickerStudioActivity.kt
+          package com.yourname.aistickerclipper.studio
+          import android.graphics.*
+          import android.net.Uri
+          import android.os.Bundle
+          import android.widget.*
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.appcompat.app.AppCompatActivity
+          import com.arthenica.ffmpegkit.FFmpegKit
+          import com.arthenica.ffmpegkit.ReturnCode
+          import com.google.mlkit.vision.common.InputImage
+          import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
+          import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
+          import com.yourname.aistickerclipper.converter.PackStorageHelper
+          import java.io.File
+          import java.io.FileOutputStream
+          class CustomStickerStudioActivity : AppCompatActivity() {
+              private lateinit var preview: ImageView
+              private var cutout: Bitmap? = null
+              private var audioFile: File? = null
+              private val pickImg = registerForActivityResult(ActivityResultContracts.GetContent()) { u -> u?.let { segment(it) } }
+              private val pickAud = registerForActivityResult(ActivityResultContracts.GetContent()) { u -> u?.let { toOpus(it) } }
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32) }
+                  preview = ImageView(this).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 600); setBackgroundColor(Color.LTGRAY) }
+                  val b1 = Button(this).apply { text = "1. Pick Photo (AI Auto Cutout)" }
+                  val b2 = Button(this).apply { text = "2. Attach Clip Sound (Optional)" }
+                  val b3 = Button(this).apply { text = "3. Save Custom Sticker" }
+                  b1.setOnClickListener { pickImg.launch("image/*") }
+                  b2.setOnClickListener { pickAud.launch("*/*") }
+                  b3.setOnClickListener { save() }
+                  root.addView(preview); root.addView(b1); root.addView(b2); root.addView(b3); setContentView(root)
+              }
+              private fun segment(uri: Uri) {
+                  val raw = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return
+                  val seg = SubjectSegmentation.getClient(SubjectSegmenterOptions.Builder().enableForegroundBitmap().build())
+                  seg.process(InputImage.fromBitmap(raw, 0))
+                      .addOnSuccessListener { r -> cutout = fit512(r.foregroundBitmap ?: raw); preview.setImageBitmap(cutout) }
+                      .addOnFailureListener { cutout = fit512(raw); preview.setImageBitmap(cutout) }
+              }
+              private fun fit512(src: Bitmap): Bitmap {
+                  val out = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+                  val sc = minOf(480f / src.width, 480f / src.height)
+                  val w = (src.width * sc).toInt(); val h = (src.height * sc).toInt()
+                  Canvas(out).drawBitmap(Bitmap.createScaledBitmap(src, w, h, true), (512 - w) / 2f, (512 - h) / 2f, null)
+                  return out
+              }
+              private fun toOpus(uri: Uri) {
+                  val inF = File(cacheDir, "ca_in"); contentResolver.openInputStream(uri)?.use { i -> FileOutputStream(inF).use { o -> i.copyTo(o) } }
+                  val outF = File(cacheDir, "ca.opus")
+                  FFmpegKit.executeAsync("-y -i \"${inF.absolutePath}\" -t 10 -vn -ac 1 -af \"loudnorm,aresample=48000:async=1:first_pts=0\" -c:a libopus -b:a 32k -map_metadata -1 \"${outF.absolutePath}\"") { s ->
+                      runOnUiThread { if (ReturnCode.isSuccess(s.returnCode) && outF.length() in 100..256_000) { audioFile = outF; Toast.makeText(this, "Sound attached!", Toast.LENGTH_SHORT).show() } }
+                  }
+              }
+              private fun save() {
+                  val bmp = cutout ?: return
+                  val p = File(cacheDir, "cs.png"); FileOutputStream(p).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                  val w = File(cacheDir, "cs.webp")
+                  FFmpegKit.executeAsync("-y -i \"${p.absolutePath}\" -vcodec libwebp -q:v 80 \"${w.absolutePath}\"") { s ->
+                      runOnUiThread { if (ReturnCode.isSuccess(s.returnCode)) { val id = PackStorageHelper.addStickerToAvailablePack(this, w, audioFile); Toast.makeText(this, "Saved to $id!", Toast.LENGTH_SHORT).show() } }
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/yourname/aistickerclipper/MainActivity.kt
+          package com.yourname.aistickerclipper
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.media.projection.MediaProjectionManager
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.*
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.app.ActivityCompat
+          import androidx.core.content.ContextCompat
+          import com.yourname.aistickerclipper.converter.PackStorageHelper
+          import com.yourname.aistickerclipper.search.WebStickerGrabberActivity
+          import com.yourname.aistickerclipper.studio.CustomStickerStudioActivity
+          import com.yourname.aistickerclipper.watcher.AiScreenWatcherService
+          class MainActivity : AppCompatActivity() {
+              private lateinit var packsBox: LinearLayout
+              private val projLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+                  if (res.resultCode == Activity.RESULT_OK && res.data != null) {
+                      startForegroundService(Intent(this, AiScreenWatcherService::class.java).putExtra("RESULT_CODE", res.resultCode).putExtra("DATA", res.data))
+                      Toast.makeText(this, "AI Watcher started!", Toast.LENGTH_SHORT).show()
+                  }
+              }
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32) }
+                  val b1 = Button(this).apply { text = "Start AI Screen + Sound Watcher (TikTok)" }
+                  val b2 = Button(this).apply { text = "Open Free Web Sticker Grabber (1000+ Bulk)" }
+                  val b3 = Button(this).apply { text = "Open Custom Sticker Maker Studio" }
+                  val b4 = Button(this).apply { text = "Refresh WhatsApp Packs" }
+                  packsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  b1.setOnClickListener { startWatcher() }
+                  b2.setOnClickListener { startActivity(Intent(this, WebStickerGrabberActivity::class.java)) }
+                  b3.setOnClickListener { startActivity(Intent(this, CustomStickerStudioActivity::class.java)) }
+                  b4.setOnClickListener { refreshPacks() }
+                  root.addView(b1); root.addView(b2); root.addView(b3); root.addView(b4); root.addView(ScrollView(this).apply { addView(packsBox) })
+                  setContentView(root)
+              }
+              override fun onResume() { super.onResume(); refreshPacks() }
+              private fun startWatcher() {
+                  if (!Settings.canDrawOverlays(this)) { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))); return }
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1001); return }
+                  projLauncher.launch((getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).createScreenCaptureIntent())
+              }
+              private fun refreshPacks() {
+                  packsBox.removeAllViews()
+                  for ((id, cnt) in PackStorageHelper.listAllPacks(this)) {
+                      packsBox.addView(Button(this).apply {
+                          text = "Add $id to WhatsApp ($cnt / 30 stickers)"
+                          isEnabled = cnt >= 3
+                          setOnClickListener {
+                              runCatching { startActivityForResult(Intent("com.whatsapp.intent.action.ENABLE_STICKER_PACK").putExtra("sticker_pack_id", id).putExtra("sticker_pack_authority", "$packageName.stickercontentprovider").putExtra("sticker_pack_name", "AI Pack $id"), 200) }
+                                  .onFailure { Toast.makeText(this@MainActivity, "WhatsApp not installed", Toast.LENGTH_SHORT).show() }
+                          }
+                      })
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/yourname/aistickerclipper/watcher/AiScreenWatcherService.kt
+          package com.yourname.aistickerclipper.watcher
+          import android.app.*
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.Bitmap
+          import android.graphics.PixelFormat
+          import android.hardware.display.DisplayManager
+          import android.hardware.display.VirtualDisplay
+          import android.media.*
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.*
+          import android.view.*
+          import android.widget.*
+          import androidx.core.app.NotificationCompat
+          import com.arthenica.ffmpegkit.FFmpegKit
+          import com.arthenica.ffmpegkit.ReturnCode
+          import com.yourname.aistickerclipper.ai.OnDeviceAiBrain
+          import com.yourname.aistickerclipper.converter.PackStorageHelper
+          import com.yourname.aistickerclipper.search.WebStickerGrabberActivity
+          import kotlinx.coroutines.*
+          import java.io.File
+          import java.io.FileOutputStream
+          import kotlin.concurrent.thread
+          class AiScreenWatcherService : Service() {
+              private var proj: MediaProjection? = null; private var vd: VirtualDisplay? = null
+              private var wm: WindowManager? = null; private var overlay: View? = null
+              private val handler = Handler(Looper.getMainLooper())
+              @Volatile private var busy = false
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == "STOP") { stopSelf(); return START_NOT_STICKY }
+                  val mgr = getSystemService(NotificationManager::class.java)
+                  mgr.createNotificationChannel(NotificationChannel("ai_w", "AI Watcher", NotificationManager.IMPORTANCE_LOW))
+                  val stopPi = PendingIntent.getService(this, 0, Intent(this, AiScreenWatcherService::class.java).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE)
+                  val n = NotificationCompat.Builder(this, "ai_w").setContentTitle("AI Sticker Watcher").setContentText("Tap Clip+Sound or AI Search").setSmallIcon(android.R.drawable.ic_menu_camera).addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPi).build()
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(101, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) else startForeground(101, n)
+                  val rc = intent?.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
+                  val data: Intent? = intent?.getParcelableExtra("DATA")
+                  if (rc == Activity.RESULT_OK && data != null) { proj = (getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).getMediaProjection(rc, data); showOverlay() }
+                  return START_NOT_STICKY
+              }
+              private fun showOverlay() {
+                  if (overlay != null) return
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  val p = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.END; x = 20; y = 240 }
+                  val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; alpha = 0.85f }
+                  box.addView(Button(this).apply { text = "Clip+Sound"; setOnClickListener { if (!busy) recordClip(5) } })
+                  box.addView(Button(this).apply { text = "AI Search"; setOnClickListener { if (!busy) snapSearch() } })
+                  overlay = box; wm?.addView(box, p)
+              }
+              private fun snapSearch() {
+                  val mp = proj ?: return; busy = true
+                  val m = resources.displayMetrics; val w = m.widthPixels; val h = m.heightPixels
+                  val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+                  val v = mp.createVirtualDisplay("Snap", w, h, m.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, handler)
+                  handler.postDelayed({
+                      val img = r.acquireLatestImage()
+                      if (img != null) {
+                          val pl = img.planes[0]; val pad = pl.rowStride - pl.pixelStride * w
+                          val b = Bitmap.createBitmap(w + pad / pl.pixelStride, h, Bitmap.Config.ARGB_8888); b.copyPixelsFromBuffer(pl.buffer); img.close()
+                          val clean = Bitmap.createBitmap(b, 0, 0, w, h); v.release(); r.close()
+                          CoroutineScope(Dispatchers.IO).launch { val res = OnDeviceAiBrain.analyzeScreenFrame(clean); busy = false; startActivity(Intent(this@AiScreenWatcherService, WebStickerGrabberActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("QUERY", res.searchKeywords)) }
+                      } else { v.release(); r.close(); busy = false }
+                  }, 250)
+              }
+              private fun recordClip(sec: Int) {
+                  val mp = proj ?: return; busy = true
+                  handler.post { Toast.makeText(this, "Recording ${sec}s + clip sound...", Toast.LENGTH_SHORT).show() }
+                  val m = resources.displayMetrics; val w = m.widthPixels; val h = m.heightPixels
+                  val dir = File(filesDir, "captures").apply { mkdirs() }
+                  val vf = File(dir, "raw.mp4"); val pf = File(dir, "raw.pcm")
+                  val rec = MediaRecorder().apply { setVideoSource(MediaRecorder.VideoSource.SURFACE); setOutputFormat(MediaRecorder.OutputFormat.MPEG_4); setVideoEncoder(MediaRecorder.VideoEncoder.H264); setVideoSize(w, h); setVideoFrameRate(30); setVideoEncodingBitRate(4_000_000); setOutputFile(vf.absolutePath); prepare() }
+                  vd = mp.createVirtualDisplay("Cap", w, h, m.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, rec.surface, null, null)
+                  val cfg = AudioPlaybackCaptureConfiguration.Builder(mp).addMatchingUsage(AudioAttributes.USAGE_MEDIA).addMatchingUsage(AudioAttributes.USAGE_UNKNOWN).build()
+                  val mb = AudioRecord.getMinBufferSize(48000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                  val ar = AudioRecord.Builder().setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(48000).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build()).setBufferSizeInBytes(mb * 2).setAudioPlaybackCaptureConfig(cfg).build()
+                  rec.start(); ar.startRecording()
+                  thread {
+                      val buf = ByteArray(mb); val end = System.currentTimeMillis() + sec * 1000L
+                      FileOutputStream(pf).use { f -> while (System.currentTimeMillis() < end && busy) { val n = ar.read(buf, 0, buf.size); if (n > 0) f.write(buf, 0, n) } }
+                      runCatching { ar.stop() }; ar.release(); runCatching { rec.stop() }; rec.release(); vd?.release()
+                      var crop = ""
+                      val ret = MediaMetadataRetriever()
+                      runCatching { ret.setDataSource(vf.absolutePath); ret.getFrameAtTime(500_000)?.let { val r = runBlocking { OnDeviceAiBrain.analyzeScreenFrame(it) }.cropBox; crop = "crop=${r.width()}:${r.height()}:${r.left}:${r.top}," } }
+                      runCatching { ret.release() }
+                      val ow = File(dir, "s.webp"); val oo = File(dir, "s.opus"); var ok = false
+                      for ((q, fps) in listOf(55 to 15, 35 to 12, 20 to 10)) {
+                          ow.delete()
+                          val s = FFmpegKit.execute("-y -i \"${vf.absolutePath}\" -t 10 -vf \"${crop}scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,fps=$fps\" -vcodec libwebp -lossless 0 -compression_level 6 -q:v $q -loop 0 -an \"${ow.absolutePath}\"")
+                          if (ReturnCode.isSuccess(s.returnCode) && ow.exists() && ow.length() in 100..500_000) { ok = true; break }
+                      }
+                      val os = FFmpegKit.execute("-y -f s16le -ar 48000 -ac 1 -i \"${pf.absolutePath}\" -t 10 -af \"loudnorm,aresample=48000:async=1:first_pts=0\" -c:a libopus -b:a 32k -map_metadata -1 \"${oo.absolutePath}\"")
+                      val aud = ReturnCode.isSuccess(os.returnCode) && oo.exists() && oo.length() in 100..256_000
+                      if (ok) { val id = PackStorageHelper.addStickerToAvailablePack(this, ow, if (aud) oo else null); handler.post { Toast.makeText(this, "Saved to $id!", Toast.LENGTH_SHORT).show() } }
+                      vf.delete(); pf.delete(); ow.delete(); oo.delete(); busy = false
+                  }
+              }
+              override fun onDestroy() { busy = false; overlay?.let { wm?.removeView(it) }; vd?.release(); proj?.stop(); super.onDestroy() }
+              override fun onBind(i: Intent?): IBinder? = null
+          }
+          EOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Auto-setup clean Android 12 project" || true
+          git push
+
+      - name: Build Android 12 APK
+        run: gradle assembleDebug
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-sticker-clipper-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
