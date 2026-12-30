@@ -1,50 +1,30 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-
     <queries>
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
     </queries>
-
     <application
         android:allowBackup="true"
         android:label="AI Sticker Clipper"
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true">
-
-        <meta-data
-            android:name="com.google.mlkit.vision.DEPENDENCIES"
-            android:value="subject_segment" />
-
-        <activity
-            android:name=".MainActivity"
-            android:exported="true">
+        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="subject_segment" />
+        <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <activity
-            android:name=".search.WebStickerGrabberActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".studio.CustomStickerStudioActivity"
-            android:exported="false" />
-
-        <service
-            android:name=".watcher.AiScreenWatcherService"
-            android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
-
+        <activity android:name=".search.WebStickerGrabberActivity" android:exported="false" />
+        <activity android:name=".studio.CustomStickerStudioActivity" android:exported="false" />
+        <service android:name=".watcher.AiScreenWatcherService" android:exported="false" android:foregroundServiceType="mediaProjection" />
         <provider
             android:name=".whatsapp.StickerContentProvider"
             android:authorities="${applicationId}.stickercontentprovider"
